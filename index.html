@@ -2,7 +2,7 @@
 <html lang="pt-PT">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Orçamento</title>
 <meta name="theme-color" content="#f1f3f0" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0d0f0e" media="(prefers-color-scheme: dark)">
@@ -17,6 +17,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
 <style>
+*{touch-action:manipulation}
 :root{
   --bg:#f1f3f0; --card:#ffffff; --ink:#141816; --muted:#6b726e; --line:#e8ebe7; --press:#eef1ed;
   --accent:#1d7553; --accent-ink:#ffffff; --soft:#e3f0e9;
@@ -36,7 +37,7 @@
   }
 }
 *{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 var(--font);-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased}
+html,body{touch-action:manipulation;margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 var(--font);-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased}
 body{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
 button{font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0}
 button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -1252,8 +1253,11 @@ function renderMonth(target){
   `;
 }
 
-// Contas do ano, como na tabela "Geral": Guardar = salário − orçamento; Sobrou = orçamento − gasto;
-// Guardado = Guardar + Sobrou; Total = soma dos meses fechados. Subsídios (valor − gasto) somam ao total.
+// Contas do ano, como na tabela "Geral": Guardar = recebido − orçamento; Sobrou = orçamento − gasto.
+// Meses fechados: Guardado = Guardar + Sobrou.
+// Mês atual: o Guardar entra logo no total assim que o recebido está preenchido; se os gastos passarem o
+// orçamento, o excesso é descontado na hora. O que sobrar do orçamento só entra quando o mês fecha.
+// Subsídios (valor − gasto) também somam ao total.
 function ledger(y){
   const today = y.today, nextM = nextMonth(today);
   let total = 0; const rows = [];
@@ -1263,13 +1267,13 @@ function ledger(y){
     if (!show) return;
     const guardar = m.salary != null ? m.salary - m.budget : 0;
     const sobrou = m.month > today ? 0 : m.budget - m.spent;
-    const guardado = guardar + sobrou;
-    if (closed) total += guardado;
-    rows.push(Object.assign({}, m, { closed, cur, future: m.month > today, guardar, sobrou, guardado, total: closed ? total : null }));
+    const guardado = cur ? guardar + Math.min(0, sobrou) : guardar + sobrou;
+    if (closed || cur) total += guardado;
+    rows.push(Object.assign({}, m, { closed, cur, future: m.month > today, guardar, sobrou, guardado, total: closed || cur ? total : null }));
   });
   const extras = y.extras || [];
   const extraNet = extras.reduce((s, e) => s + e.cents - e.spent, 0);
-  const monthsLeft = y.months.filter(m => m.month >= today).length;
+  const monthsLeft = y.months.filter(m => m.month > today).length;   // meses que ainda faltam depois do atual
   return { rows, closedTotal: total, extraNet, saved: total + extraNet, cur: rows.find(r => r.cur), monthsLeft };
 }
 
@@ -1291,18 +1295,18 @@ function renderYear(target){
         <div class="hero-sub num">${missing <= 0 ? 'Objetivo cumprido' : 'Faltam ' + eur(missing)}</div></div>
         ${ring(bp / 10000, Math.min(999, Math.round(bp / 100)) + '%', 'do objetivo')}</div>
       <div class="stats"><div class="stat"><small>Objetivo</small><b class="num">${eur(goal).replace(/,00 €$/, ' €')}</b></div>
-        ${cur ?`<div class="stat"><small>Este mês</small><b class="num">${eur(cur.guardado)}</b></div>` : ''}
+        ${cur ? `<div class="stat"><small>Este mês</small><b class="num ${cur.guardado < 0 ? 'neg' : ''}">${eur(cur.guardado)}</b></div>` : ''}
         ${need ? `<div class="stat"><small>Precisas/mês</small><b class="num">${eur(need)}</b></div>` : ''}</div>
     </section>`;
-    let msg = '';
+    let msg = '', good = missing <= 0;
+    const mesNome = MESES[+today.slice(5) - 1].toLowerCase();
     if (missing <= 0) msg = `<b>Objetivo cumprido.</b> Tudo o que guardares a partir daqui é extra.`;
-    else if (cur && cur.salary == null) msg = `Adiciona o salário de <b>${MESES[+today.slice(5) - 1].toLowerCase()}</b> em "Mês a mês" para veres quanto vais guardar este mês.`;
-    else if (cur && cur.guardado >= missing) msg = `Se acabares o mês assim, guardas <b>${eur(cur.guardado)}</b> e <b>chegas ao objetivo</b> já este mês.`;
-    else if (cur) msg = cur.guardado >= need
-      ? `Este mês vais guardar <b>${eur(cur.guardado)}</b>, acima dos ${eur(need)} por mês de que precisas.`
-      : `Este mês vais guardar <b>${eur(cur.guardado)}</b>. Para o objetivo precisas de <b>${eur(need)}</b> por mês.`;
-    else if (need) msg = `Para chegar ao objetivo precisas de guardar <b>${eur(need)}</b> por mês.`;
-    if (msg) advice = `<section class="card advice">${icon(missing <= 0 || (cur && cur.guardado >= need) ? 'Lazer' : 'Subscrições')}<p>${msg}</p></section>`;
+    else if (cur && cur.salary == null) msg = `Adiciona o que recebeste em <b>${mesNome}</b> em "Mês a mês": o valor a guardar entra logo no objetivo.`;
+    else if (cur && cur.sobrou < 0) msg = `Este mês já gastaste <b class="neg">${eur(-cur.sobrou)}</b> acima do orçamento — foi descontado do que guardas.`;
+    else if (cur && cur.sobrou > 0 && cur.sobrou >= missing) { good = true; msg = `Se não gastares mais nada este mês, os <b>${eur(cur.sobrou)}</b> que sobram do orçamento fazem-te <b>chegar ao objetivo</b>.`; }
+    else if (need) msg = `Para chegar ao objetivo precisas de guardar <b>${eur(need)}</b> por mês nos ${L.monthsLeft} ${L.monthsLeft === 1 ? 'mês' : 'meses'} que faltam.`;
+    else msg = `Faltam <b>${eur(missing)}</b> para o objetivo deste ano.`;
+    if (msg) advice = `<section class="card advice">${icon(good ? 'Lazer' : 'Subscrições')}<p>${msg}</p></section>`;
   } else {
     hero = `<section class="hero"><div class="hero-top"><span class="eyebrow">Objetivo anual</span></div>
       <div class="big" style="font-size:24px;margin-top:8px;white-space:normal">Quanto queres poupar em ${y.year}?</div>
@@ -1323,7 +1327,7 @@ function renderYear(target){
   const ledgerHtml = L.rows.map(r => `
     <button class="mrow ${r.cur ? 'cur' : ''} ${r.future && r.salary == null ? 'muted' : ''}" data-sal="${r.month}">
       <span><b>${MESES[+r.month.slice(5) - 1]}</b><small class="s num">${r.salary != null ? 'Recebido ' + eur(r.salary) : 'Toca para pôr o que recebeste'}</small></span>
-      <span class="r num">${r.future ? (r.salary != null ? `<b>${eur(r.guardar)}</b><small class="s">a guardar</small>` : '') : `<b class="${r.guardado < 0 ? 'neg' : ''}">${eur(r.guardado)}</b><small class="s">${r.closed ? 'total ' + eur(r.total) : 'previsto'}</small>`}</span>
+      <span class="r num">${r.future ? (r.salary != null ? `<b>${eur(r.guardar)}</b><small class="s">a guardar</small>` : '') : `<b class="${r.guardado < 0 ? 'neg' : ''}">${eur(r.guardado)}</b><small class="s">${r.closed ? 'total ' + eur(r.total) : 'até agora · total ' + eur(r.total)}</small>`}</span>
     </button>`).join('');
   const extras = y.extras || [];
   const extrasHtml = extras.map(e => `
@@ -1866,14 +1870,16 @@ function readSal(idC, idR){   // → { conta, refeicao, total } em cêntimos (nu
   return { conta, refeicao, total };
 }
 function salaryBreakdown(r, salary){
-  const guardar = salary != null ? salary - r.budget : 0, guardado = guardar + r.sobrou;
+  const guardar = salary != null ? salary - r.budget : 0, guardado = guardar + r.sobrou, guardadoNow = guardar + Math.min(0, r.sobrou);
   return `<div class="brk">
     <div class="tot"><span>Total recebido</span><b class="num">${salary != null ? eur(salary) : '—'}</b></div>
     <div><span>Orçamento para gastar</span><b class="num">${eur(r.budget)}</b></div>
     <div><span>Guardar</span><b class="num">${eur(guardar)}</b></div>
-    ${r.future ? '' : `<div><span>Gasto${r.cur ? ' até agora' : ''}</span><b class="num">${eur(r.spent)}</b></div>
-    <div><span>Sobrou${r.cur ? ' (por agora)' : ''}</span><b class="num ${r.sobrou < 0 ? 'neg' : ''}">${eur(r.sobrou)}</b></div>
-    <div class="tot"><span>Guardado${r.cur ? ' (previsto)' : ''}</span><b class="num ${guardado < 0 ? 'neg' : ''}">${eur(guardado)}</b></div>`}
+    ${r.future ? '' : r.cur ? `<div><span>Gasto até agora</span><b class="num">${eur(r.spent)}</b></div>
+    ${r.sobrou < 0 ? `<div><span>Acima do orçamento</span><b class="num neg">${eur(r.sobrou)}</b></div>` : `<div><span>Ainda podes gastar</span><b class="num">${eur(r.sobrou)}</b></div>`}
+    <div class="tot"><span>Já conta para o objetivo</span><b class="num ${guardadoNow < 0 ? 'neg' : ''}">${eur(guardadoNow)}</b></div>` : `<div><span>Gasto</span><b class="num">${eur(r.spent)}</b></div>
+    <div><span>Sobrou</span><b class="num ${r.sobrou < 0 ? 'neg' : ''}">${eur(r.sobrou)}</b></div>
+    <div class="tot"><span>Guardado</span><b class="num ${guardado < 0 ? 'neg' : ''}">${eur(guardado)}</b></div>`}
   </div>`;
 }
 function openSalary(month){
@@ -2056,6 +2062,10 @@ document.addEventListener('keydown', ev => {
 });
 // a janela fecha com "Cancelar" ou arrastando-a para baixo (tocar fora não fecha, para não perder o que se escreveu)
 $('#scrim').addEventListener('touchmove', ev => ev.preventDefault(), { passive: false });
+// sem aproximar o ecrã: bloqueia o gesto de pinça (iPhone) e o duplo toque
+['gesturestart', 'gesturechange', 'gestureend'].forEach(n => document.addEventListener(n, ev => ev.preventDefault(), { passive: false }));
+document.addEventListener('touchmove', ev => { if (ev.touches.length > 1) ev.preventDefault(); }, { passive: false });
+// (o duplo toque já não aproxima graças a touch-action: manipulation, sem atrasar o teclado numérico)
 // manter o dedo numa categoria criada por ti (na lista do mês) abre-a para editar ou eliminar
 (() => {
   let t = null, fired = false;
