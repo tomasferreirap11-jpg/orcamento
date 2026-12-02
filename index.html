@@ -738,10 +738,12 @@ async function applyRecurring(D){
 // último ano já lançado de uma anual: se a data deste ano já passou, conta como feita (não lança para trás)
 const annualLast = day => String(+TODAY.slice(0, 4) - (TODAY.slice(0, 4) + '-' + day <= TODAY ? 0 : 1));
 
-async function api(action, p){
-  let D = await readAll(), auto = 0;
-  if (action === 'getMonth' || action === 'getYear' || action === 'getRecurring' || action === 'getFunds'){
+let recurringChecked = null;
+async function api(action, p, D0){
+  let D = D0 || await readAll(), auto = 0;   // D0: leitura já feita (reaproveitada pelo 'snapshot')
+  if ((action === 'getMonth' || action === 'getYear' || action === 'getRecurring' || action === 'getFunds' || action === 'snapshot') && recurringChecked !== TODAY){
     auto = await applyRecurring(D);
+    recurringChecked = TODAY;
     if (auto) D = await readAll();
   }
   const ss = D.ss;
@@ -864,6 +866,7 @@ async function api(action, p){
       else await appendRows(D, 'Config', [[key, val]]);
       return {};
     }
+    case 'snapshot': return { month: await api('getMonth', { month: p.month }, D), year: await api('getYear', { year: p.year }, D) };
     case 'getMonth': return { auto, appColor: D.cfg.corApp ? String(D.cfg.corApp.value) : '',
       month: p.month, budget: D.months[p.month] ? D.months[p.month].budget : D.def, defaultBudget: D.def, salary: D.months[p.month] ? D.months[p.month].salary : null, conta: D.months[p.month] ? D.months[p.month].conta : null, refeicao: D.months[p.month] ? D.months[p.month].refeicao : 0,
       goal: D.goals[p.month.slice(0, 4)] ? D.goals[p.month.slice(0, 4)].goal : 0,
@@ -954,10 +957,15 @@ async function api(action, p){
   throw new Error('Ação desconhecida.');
 }
 
+let apiQueue = Promise.resolve();
 async function call(action, p){
   if (REG.blocked) throw new Error('Conta bloqueada.');
+  syncToday();
   if (DEMO) { await new Promise(r => setTimeout(r, 250)); return Mock(action, p || {}); }
-  try { return await api(action, p || {}); }
+  // um pedido de cada vez: as escritas calculam a próxima linha livre a partir da leitura anterior
+  const run = apiQueue.then(() => api(action, p || {}));
+  apiQueue = run.catch(() => {});
+  try { return await run; }
   catch (e) {
     if (e instanceof AuthError) { showLogin(true); throw new Error('A sessão expirou. Entra de novo.'); }
     throw e;
@@ -965,8 +973,17 @@ async function call(action, p){
 }
 
 /* ============================== estado ============================== */
-const now = new Date();
-const TODAY = ymd(now), TODAY_MONTH = TODAY.slice(0, 7);
+let now = new Date();
+let TODAY = ymd(now), TODAY_MONTH = TODAY.slice(0, 7);
+// atualiza a data de hoje; se o mês mudou e estavas a ver o mês que acabou, passa para o mês novo
+function syncToday(){
+  const n = new Date(), t = ymd(n);
+  if (t === TODAY) return false;
+  const oldMonth = TODAY_MONTH;
+  now = n; TODAY = t; TODAY_MONTH = t.slice(0, 7);
+  if (TODAY_MONTH !== oldMonth && typeof S !== 'undefined' && S.month === oldMonth) { S.month = TODAY_MONTH; S.data = null; S.year = +TODAY_MONTH.slice(0, 4); }
+  return true;
+}
 const S = { view:'month', month:TODAY_MONTH, year:now.getFullYear(), data:null, yearData:null, recData:null, fundsData:null, fundFilter:null, sim:newSim(), filter:null, seq:0 };
 function newSim(){ return { on:false, off:new Set(), extra:[] }; }
 const autoToast = n => { if (n) toast(n === 1 ? '1 despesa recorrente adicionada' : n + ' despesas recorrentes adicionadas'); };
@@ -1096,7 +1113,8 @@ function refreshOthers(){
   refreshT = setTimeout(async () => {
     const yr = +S.month.slice(0, 4), month = S.month;
     try {
-      const [m, y] = await Promise.all([call('getMonth', { month }), call('getYear', { year: yr })]);
+      const snap = DEMO ? { month: await call('getMonth', { month }), year: await call('getYear', { year: yr }) } : await call('snapshot', { month, year: yr });
+      const m = snap.month, y = snap.year;
       const sig = d => d ? JSON.stringify([d.budget, d.expenses.map(e => [e.id, e.cents, e.category, e.date, e.desc])]) : '';
       const monthChanged = S.month === month && !hasPending() && sig(m) !== sig(S.data);
       const yearChanged = JSON.stringify(y) !== JSON.stringify(S.yearData);
@@ -2209,6 +2227,7 @@ document.addEventListener('visibilitychange', () => {
   if (DEMO || document.visibilityState !== 'visible' || !$('#login').hidden) return;
   if (!tokenValid()) return showLogin(true);
   // ao voltar à app (o iPhone mantém-na aberta em memória), lê de novo os valores do Google
+  if (syncToday()) { S.yearData = null; render(); }   // passou a meia-noite / mudou o mês desde a última vez
   if (!F) regHello().then(() => { if (!REG.blocked) { load(); refreshOthers(); } });   // também confirma se a conta não foi bloqueada entretanto
 });
 // versão nova publicada → o service worker novo assume e a app recarrega sozinha (uma vez)
